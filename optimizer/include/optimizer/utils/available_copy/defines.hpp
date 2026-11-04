@@ -49,15 +49,15 @@ struct TransferContext
     const std::vector<std::vector<std::size_t>>&                             facts_by_dest;
     const std::vector<std::vector<std::size_t>>&                             facts_by_source;
     const optimizer::utils::SparseMap<CopyFactKey, std::size_t>&             fact_id_of;
-    const std::vector<State>&                                                kill_masks;
 };
 
 bool is_direct_def_opcode(sala::Instruction::Opcode opcode);
 bool has_global_memory_side_effects(sala::Instruction::Opcode opcode);
 bool is_written_operand(sala::Instruction::Opcode opcode, std::size_t operand_index);
 
-void kill_all_copies_of_variable(std::size_t variable_id, const std::vector<State>& kill_masks,
-                                 State& state);
+void kill_all_copies_of_variable(
+        std::size_t variable_id, const std::vector<std::vector<std::size_t>>& facts_by_dest,
+        const std::vector<std::vector<std::size_t>>& facts_by_source, State& state);
 
 void apply_transfer(const program::InstructionIR_sptr& instruction, const TransferContext& ctx,
                     State& state);

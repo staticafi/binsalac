@@ -22,49 +22,6 @@ namespace
 
 using State = utils::DynamicBitset;
 
-std::size_t compute_variable_count(const program::FunctionIR_csptr& function,
-                                   const program::ProgramIR_csptr&  program_keepalive)
-{
-    std::size_t max_id = 0;
-    bool        found  = false;
-
-    const auto consider = [&](const auto& variable)
-    {
-        ASSUMPTION(variable != nullptr);
-
-        const auto* meta =
-                variable->get_metadata().template get_raw<metadata::available_copy::VariableMeta>();
-
-        if (meta == nullptr)
-        {
-            return;
-        }
-
-        if (!found || meta->id > max_id)
-        {
-            max_id = meta->id;
-            found  = true;
-        }
-    };
-
-    for (const auto& parameter : function->get_parameters())
-    {
-        consider(parameter);
-    }
-
-    for (const auto& local : function->get_local_variables())
-    {
-        consider(local);
-    }
-
-    for (const auto& variable : program_keepalive->get_static_vars())
-    {
-        consider(variable);
-    }
-
-    return found ? (max_id + 1U) : 0U;
-}
-
 } // namespace
 
 AvailableCopyQueryFunction::AvailableCopyQueryFunction(program::FunctionIR_csptr function)
@@ -137,23 +94,6 @@ AvailableCopyQueryFunction::AvailableCopyQueryFunction(program::FunctionIR_csptr
                 },
                 fact.id);
     }
-
-    const auto variable_count = compute_variable_count(function_, program_keepalive_);
-
-    kill_masks_.assign(variable_count, utils::DynamicBitset{});
-    for (auto& kill_mask : kill_masks_)
-    {
-        kill_mask.resize(function_meta_->facts.size());
-    }
-
-    for (const auto& fact : function_meta_->facts)
-    {
-        ASSUMPTION(fact.dest_id < kill_masks_.size());
-        ASSUMPTION(fact.source_id < kill_masks_.size());
-
-        kill_masks_[fact.dest_id].set(fact.id);
-        kill_masks_[fact.source_id].set(fact.id);
-    }
 }
 
 utils::TransferContext AvailableCopyQueryFunction::make_transfer_context() const
@@ -164,7 +104,6 @@ utils::TransferContext AvailableCopyQueryFunction::make_transfer_context() const
             .facts_by_dest   = function_meta_->facts_by_dest,
             .facts_by_source = function_meta_->facts_by_source,
             .fact_id_of      = fact_id_of_,
-            .kill_masks      = kill_masks_,
     };
 }
 
@@ -385,7 +324,7 @@ std::optional<std::size_t>
 AvailableCopyQueryFunction::resolve_transitive_source_id(const std::size_t variable_id,
                                                          const State&      state) const
 {
-    std::vector<bool> visited(kill_masks_.size(), false);
+    std::vector<bool> visited(function_meta_->facts_by_dest.size(), false);
 
     std::size_t current = variable_id;
     bool        moved   = false;
@@ -416,7 +355,7 @@ std::vector<std::size_t> AvailableCopyQueryFunction::build_chain_ids(const std::
                                                                      const State&      state) const
 {
     std::vector<std::size_t> chain;
-    std::vector<bool>        visited(kill_masks_.size(), false);
+    std::vector<bool>        visited(function_meta_->facts_by_dest.size(), false);
 
     std::size_t current = variable_id;
     chain.push_back(current);

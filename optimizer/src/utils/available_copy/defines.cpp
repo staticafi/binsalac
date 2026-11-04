@@ -108,7 +108,8 @@ void kill_written_operands(const program::InstructionIR_sptr& instruction,
         }
 
         bridge_through_redefined_variable(variable_id.value(), ctx, state);
-        kill_all_copies_of_variable(variable_id.value(), ctx.kill_masks, state);
+        kill_all_copies_of_variable(variable_id.value(), ctx.facts_by_dest, ctx.facts_by_source,
+                                    state);
     }
 }
 
@@ -246,15 +247,25 @@ bool is_written_operand(const sala::Instruction::Opcode opcode, const std::size_
            (operand_index == 0U || operand_index == 1U);
 }
 
-void kill_all_copies_of_variable(const std::size_t         variable_id,
-                                 const std::vector<State>& kill_masks, State& state)
+void kill_all_copies_of_variable(
+        const std::size_t variable_id, const std::vector<std::vector<std::size_t>>& facts_by_dest,
+        const std::vector<std::vector<std::size_t>>& facts_by_source, State& state)
 {
-    if (variable_id >= kill_masks.size())
+    if (variable_id < facts_by_dest.size())
     {
-        return;
+        for (const auto fact_id : facts_by_dest[variable_id])
+        {
+            state.reset(fact_id);
+        }
     }
 
-    state.subtract(kill_masks[variable_id]);
+    if (variable_id < facts_by_source.size())
+    {
+        for (const auto fact_id : facts_by_source[variable_id])
+        {
+            state.reset(fact_id);
+        }
+    }
 }
 
 void apply_transfer(const program::InstructionIR_sptr& instruction, const TransferContext& ctx,

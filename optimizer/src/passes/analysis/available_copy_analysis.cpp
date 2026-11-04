@@ -137,7 +137,6 @@ class FunctionContext
                 .facts_by_dest   = facts_by_dest_,
                 .facts_by_source = facts_by_source_,
                 .fact_id_of      = fact_id_of_,
-                .kill_masks      = kill_masks_,
         };
     }
 
@@ -186,7 +185,7 @@ class FunctionContext
 
         const auto copies = build_explicit_copy_graph();
         materialize_facts_from_graph(copies);
-        build_fact_indexes_and_kill_masks();
+        populate_fact_indexes();
 
         LOG(LSL_DEBUG, me() << info() << "Collected copy facts: count=" << facts_.size());
     }
@@ -198,7 +197,6 @@ class FunctionContext
 
         facts_by_dest_.assign(NV_, {});
         facts_by_source_.assign(NV_, {});
-        kill_masks_.assign(NV_, utils::DynamicBitset{});
 
         variables_by_id_.reserve(NV_);
     }
@@ -339,36 +337,12 @@ class FunctionContext
                 fact_id);
     }
 
-    void build_fact_indexes_and_kill_masks()
-    {
-        resize_kill_masks();
-        populate_fact_indexes();
-        populate_kill_masks();
-    }
-
-    void resize_kill_masks()
-    {
-        for (auto& kill_mask : kill_masks_)
-        {
-            kill_mask.resize(facts_.size());
-        }
-    }
-
     void populate_fact_indexes()
     {
         for (const auto& fact : facts_)
         {
             facts_by_dest_[fact.dest_id].push_back(fact.id);
             facts_by_source_[fact.source_id].push_back(fact.id);
-        }
-    }
-
-    void populate_kill_masks()
-    {
-        for (const auto& fact : facts_)
-        {
-            kill_masks_[fact.dest_id].set(fact.id);
-            kill_masks_[fact.source_id].set(fact.id);
         }
     }
 
@@ -594,7 +568,6 @@ class FunctionContext
     utils::SparseMap<utils::CopyFactKey, std::size_t> fact_id_of_;
     std::vector<std::vector<std::size_t>>             facts_by_dest_;
     std::vector<std::vector<std::size_t>>             facts_by_source_;
-    std::vector<utils::DynamicBitset>                 kill_masks_;
 
     std::vector<utils::DynamicBitset> out_states_;
     utils::DynamicBitset              in_state_scratch_;

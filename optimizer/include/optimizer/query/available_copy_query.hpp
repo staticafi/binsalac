@@ -93,7 +93,6 @@ class AvailableCopyQueryFunction
 
     utils::SparseMap<program::VariableIR_raw, std::size_t> variable_ids_;
     utils::SparseMap<utils::CopyFactKey, std::size_t>      fact_id_of_;
-    std::vector<utils::DynamicBitset>                      kill_masks_;
 };
 
 } // namespace optimizer::query
