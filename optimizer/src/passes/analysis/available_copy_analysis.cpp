@@ -17,6 +17,7 @@
 #include <utility/assumptions.hpp>
 #include <utility/timeprof.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 #include <queue>
@@ -104,7 +105,7 @@ class FunctionContext
         return oss.str();
     }
 
-    using ReachabilityMatrix = std::vector<std::vector<bool>>;
+    using CopyGraph = std::vector<std::vector<std::size_t>>;
 
     template <typename Fn>
     void for_each_variable(Fn&& fn) const
@@ -183,9 +184,8 @@ class FunctionContext
         init_fact_containers();
         build_variables_by_id();
 
-        auto reach = build_explicit_copy_reachability();
-        compute_transitive_closure(reach);
-        materialize_facts_from_reachability(reach);
+        const auto copies = build_explicit_copy_graph();
+        materialize_facts_from_graph(copies);
         build_fact_indexes_and_kill_masks();
 
         LOG(LSL_DEBUG, me() << info() << "Collected copy facts: count=" << facts_.size());
@@ -220,23 +220,28 @@ class FunctionContext
         variables_by_id_[it->second] = variable;
     }
 
-    ReachabilityMatrix build_explicit_copy_reachability() const
+    CopyGraph build_explicit_copy_graph() const
     {
-        ReachabilityMatrix reach(NV_, std::vector<bool>(NV_, false));
+        CopyGraph copies(NV_);
 
         for (const auto& bb : function_->get_basic_blocks())
         {
             for (const auto& instruction : bb->get_instructions())
             {
-                add_explicit_copy_edge(instruction, reach);
+                add_explicit_copy_edge(instruction, copies);
             }
         }
 
-        return reach;
+        for (auto& sources : copies)
+        {
+            std::sort(sources.begin(), sources.end());
+            sources.erase(std::unique(sources.begin(), sources.end()), sources.end());
+        }
+        return copies;
     }
 
     void add_explicit_copy_edge(const program::InstructionIR_sptr& instruction,
-                                ReachabilityMatrix&                reach) const
+                                CopyGraph& copies) const
     {
         if (!is_valid_copy_instruction(instruction))
         {
@@ -269,70 +274,42 @@ class FunctionContext
             return;
         }
 
-        reach[dest_id][src_id] = true;
+        copies[dest_id].push_back(src_id);
     }
 
-    void compute_transitive_closure(ReachabilityMatrix& reach) const
+    void materialize_facts_from_graph(const CopyGraph& copies)
     {
-        // If X <- Y and Y <- Z are possible facts, then X <- Z must also belong
-        // to the universe so it can be activated later.
-        for (std::size_t mid = 0; mid < NV_; ++mid)
-        {
-            for (std::size_t dst = 0; dst < NV_; ++dst)
-            {
-                if (!reach[dst][mid])
-                {
-                    continue;
-                }
-
-                add_transitive_reachability_through_mid(dst, mid, reach);
-            }
-        }
-    }
-
-    void add_transitive_reachability_through_mid(std::size_t dst, std::size_t mid,
-                                                 ReachabilityMatrix& reach) const
-    {
-        for (std::size_t src = 0; src < NV_; ++src)
-        {
-            if (!reach[mid][src])
-            {
-                continue;
-            }
-
-            if (!can_materialize_transitive_fact(dst, src))
-            {
-                continue;
-            }
-
-            reach[dst][src] = true;
-        }
-    }
-
-    bool can_materialize_transitive_fact(std::size_t dst, std::size_t src) const
-    {
-        if (dst == src)
-        {
-            return false;
-        }
-
-        ASSUMPTION(variables_by_id_.at(dst) != nullptr);
-        ASSUMPTION(variables_by_id_.at(src) != nullptr);
-
-        return variables_by_id_.at(dst)->get_num_bytes() ==
-               variables_by_id_.at(src)->get_num_bytes();
-    }
-
-    void materialize_facts_from_reachability(const ReachabilityMatrix& reach)
-    {
+        // Every edge joins equal-width variables, so every reachable pair has
+        // compatible widths. Mark the root first to exclude reflexive facts.
+        std::vector<std::size_t> seen(NV_, NV_);
+        std::vector<std::size_t> reachable;
         for (std::size_t dest_id = 0; dest_id < NV_; ++dest_id)
         {
-            for (std::size_t src_id = 0; src_id < NV_; ++src_id)
+            if (copies[dest_id].empty())
             {
-                if (reach[dest_id][src_id])
+                continue;
+            }
+
+            reachable.clear();
+            reachable.push_back(dest_id);
+            seen[dest_id] = dest_id;
+            for (std::size_t next = 0; next < reachable.size(); ++next)
+            {
+                for (const auto src_id : copies[reachable[next]])
                 {
-                    add_copy_fact(dest_id, src_id);
+                    if (seen[src_id] != dest_id)
+                    {
+                        seen[src_id] = dest_id;
+                        reachable.push_back(src_id);
+                    }
                 }
+            }
+
+            // Preserve the original destination/source ordering of fact IDs.
+            std::sort(reachable.begin() + 1, reachable.end());
+            for (std::size_t i = 1; i < reachable.size(); ++i)
+            {
+                add_copy_fact(dest_id, reachable[i]);
             }
         }
     }
