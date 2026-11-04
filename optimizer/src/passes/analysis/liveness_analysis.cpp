@@ -196,10 +196,52 @@ class FunctionContext
 
     void enqueue_all_blocks(std::queue<std::size_t>& worklist, std::vector<bool>& in_worklist) const
     {
+        struct Frame
+        {
+            std::size_t block;
+            std::size_t next_successor;
+        };
+        std::vector<Frame> stack;
+        stack.reserve(cfg_.size());
+
+        const auto visit = [&](std::size_t root)
+        {
+            if (in_worklist[root])
+            {
+                return;
+            }
+
+            // No blocks are processed during initialization, so this also marks
+            // discovered blocks, including ancestors in a cycle.
+            in_worklist[root] = true;
+            stack.push_back({root, 0});
+            while (!stack.empty())
+            {
+                auto& frame = stack.back();
+                const auto& successors = cfg_.successors(frame.block);
+                if (frame.next_successor < successors.size())
+                {
+                    const auto successor = successors[frame.next_successor++];
+                    if (!in_worklist[successor])
+                    {
+                        in_worklist[successor] = true;
+                        stack.push_back({successor, 0});
+                    }
+                }
+                else
+                {
+                    worklist.push(frame.block);
+                    stack.pop_back();
+                }
+            }
+        };
+
+        visit(cfg_.entry());
+        // Disconnected components and closed unreachable SCCs need the same
+        // fixed point and instruction metadata as entry-reachable blocks.
         for (std::size_t block = 0; block < cfg_.size(); ++block)
         {
-            worklist.push(block);
-            in_worklist[block] = true;
+            visit(block);
         }
     }
 
