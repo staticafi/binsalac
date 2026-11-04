@@ -333,12 +333,39 @@ class SparseMap
     template <typename JoinValueFn>
     void union_join_with(const SparseMap& other, JoinValueFn&& join_value)
     {
-        storage_type result;
-        result.reserve(data_.size() + other.data_.size());
-
         auto a = data_.begin();
         auto b = other.data_.begin();
 
+        // Most CFG joins have the same keys. Update their values in place;
+        // allocate a merge buffer only when the other map adds a new key.
+        while (a != data_.end() && b != other.data_.end())
+        {
+            if (a->first < b->first)
+            {
+                ++a;
+            }
+            else if (b->first < a->first)
+            {
+                break;
+            }
+            else
+            {
+                join_value(a->second, b->second);
+                ++a;
+                ++b;
+            }
+        }
+        if (b == other.data_.end())
+        {
+            return;
+        }
+
+        storage_type result;
+        result.reserve(data_.size() + static_cast<size_type>(other.data_.end() - b));
+        for (auto prefix = data_.begin(); prefix != a; ++prefix)
+        {
+            result.push_back(std::move(*prefix));
+        }
         while (a != data_.end() && b != other.data_.end())
         {
             if (a->first < b->first)
@@ -380,12 +407,9 @@ class SparseMap
     template <typename EqualValueFn>
     void intersect_keep_equal_with(const SparseMap& other, EqualValueFn&& equal_value)
     {
-        storage_type result;
-        result.reserve(std::min(data_.size(), other.data_.size()));
-
         auto a = data_.begin();
         auto b = other.data_.begin();
-
+        auto out = data_.begin();
         while (a != data_.end() && b != other.data_.end())
         {
             if (a->first < b->first)
@@ -400,7 +424,11 @@ class SparseMap
             {
                 if (equal_value(a->second, b->second))
                 {
-                    result.push_back(std::move(*a));
+                    if (out != a)
+                    {
+                        *out = std::move(*a);
+                    }
+                    ++out;
                 }
 
                 ++a;
@@ -408,7 +436,7 @@ class SparseMap
             }
         }
 
-        data_ = std::move(result);
+        data_.erase(out, data_.end());
     }
 
   private:
