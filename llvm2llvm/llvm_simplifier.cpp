@@ -9,6 +9,7 @@
 #    pragma warning(push)
 #    pragma warning(disable : 4624 4996 4146 4800 4996 4005 4355 4244 4267)
 #endif
+#include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Instruction.h>
@@ -19,6 +20,7 @@
 #include <llvm/IR/DebugInfo.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/PassManager.h>
 #include <llvm/IRReader/IRReader.h>
@@ -26,10 +28,13 @@
 #include <llvm/Passes/PassPlugin.h>
 #include <llvm/Pass.h>
 #include <llvm/Support/raw_ostream.h>
+#include <llvm/Support/Alignment.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/raw_os_ostream.h>
+#include <llvm/Support/KnownBits.h>
 #include <llvm/Transforms/Utils.h>
 #include <llvm/Transforms/Utils/BasicBlockUtils.h>
+#include <llvm/Transforms/Utils/Local.h>
 #include <llvm/DebugInfo/DIContext.h>
 #if COMPILER() == COMPILER_VC()
 #    pragma warning(pop)
@@ -191,6 +196,191 @@ static void eliminate_select_instructions(llvm::Module* const llvm_module)
 }
 
 
+static bool is_native_integer_width(unsigned const width)
+{
+    return width == 8 || width == 16 || width == 32 || width == 64;
+}
+
+
+// Rebuild only the small, single-use expression emitted for a bitfield assignment.
+// In particular, do not introduce Sala conversions from i40/i48 to native integers.
+static bool can_widen_bitfield_value(
+    llvm::Value* const value, std::vector<llvm::Instruction*>& dead_casts, unsigned const depth = 0)
+{
+    unsigned const width = value->getType()->getIntegerBitWidth();
+    if (is_native_integer_width(width) || llvm::isa<llvm::ConstantInt>(value))
+        return true;
+    auto const instruction = llvm::dyn_cast<llvm::Instruction>(value);
+    if (depth == 8 || instruction == nullptr ||
+        instruction->hasPoisonGeneratingFlagsOrMetadata())
+        return false;
+    if (!instruction->hasOneUse())
+    {
+        unsigned live_uses = 0;
+        for (auto const user : instruction->users())
+        {
+            auto const cast = llvm::dyn_cast<llvm::CastInst>(user);
+            // Clang leaves an unused assignment-result cast even in void setters.
+            if (cast != nullptr && llvm::isInstructionTriviallyDead(cast))
+                dead_casts.push_back(cast);
+            else
+                ++live_uses;
+        }
+        if (live_uses != 1)
+            return false;
+    }
+    switch (instruction->getOpcode())
+    {
+    case llvm::Instruction::Trunc:
+    case llvm::Instruction::ZExt:
+        return is_native_integer_width(instruction->getOperand(0)->getType()->getIntegerBitWidth());
+    case llvm::Instruction::And:
+        return can_widen_bitfield_value(instruction->getOperand(0), dead_casts, depth + 1) &&
+               can_widen_bitfield_value(instruction->getOperand(1), dead_casts, depth + 1);
+    case llvm::Instruction::Shl:
+    {
+        auto const shift = llvm::dyn_cast<llvm::ConstantInt>(instruction->getOperand(1));
+        return shift != nullptr && shift->getValue().ult(width) &&
+               can_widen_bitfield_value(instruction->getOperand(0), dead_casts, depth + 1);
+    }
+    default:
+        return false;
+    }
+}
+
+
+static llvm::Value* widen_bitfield_value(
+    llvm::Value* const value, llvm::IntegerType* const type, llvm::IRBuilder<>& builder)
+{
+    if (auto const constant = llvm::dyn_cast<llvm::ConstantInt>(value))
+        return llvm::ConstantInt::get(type, constant->getValue().zextOrTrunc(type->getBitWidth()));
+    unsigned const width = value->getType()->getIntegerBitWidth();
+    if (is_native_integer_width(width))
+        return builder.CreateZExtOrTrunc(value, type);
+    auto const instruction = llvm::cast<llvm::Instruction>(value);
+    auto const left = widen_bitfield_value(instruction->getOperand(0), type, builder);
+    llvm::Value* result = left;
+    switch (instruction->getOpcode())
+    {
+    case llvm::Instruction::ZExt:
+        return left;
+    case llvm::Instruction::And:
+        return builder.CreateAnd(left, widen_bitfield_value(instruction->getOperand(1), type, builder));
+    case llvm::Instruction::Shl:
+        result = builder.CreateShl(left, widen_bitfield_value(instruction->getOperand(1), type, builder));
+        break;
+    default:
+        break; // The checked truncation needs only the mask below.
+    }
+    return builder.CreateAnd(result, llvm::APInt::getLowBitsSet(type->getBitWidth(), width));
+}
+
+
+static bool narrow_masked_store(llvm::StoreInst* const store, llvm::DataLayout const& layout)
+{
+    if (!store->isSimple())
+        return false;
+    auto const merge = llvm::dyn_cast<llvm::BinaryOperator>(store->getValueOperand());
+    if (merge == nullptr || merge->getOpcode() != llvm::Instruction::Or ||
+        !merge->hasOneUse() || !merge->getType()->isIntegerTy())
+        return false;
+    unsigned const width = merge->getType()->getIntegerBitWidth();
+    if (width > 64 || width % 8 != 0 || layout.getTypeStoreSize(merge->getType()) != width / 8)
+        return false;
+
+    for (unsigned side = 0; side != 2; ++side)
+    {
+        auto const preserved = llvm::dyn_cast<llvm::BinaryOperator>(merge->getOperand(side));
+        if (preserved == nullptr || preserved->getOpcode() != llvm::Instruction::And ||
+            !preserved->hasOneUse())
+            continue;
+        auto load = llvm::dyn_cast<llvm::LoadInst>(preserved->getOperand(0));
+        auto mask = llvm::dyn_cast<llvm::ConstantInt>(preserved->getOperand(1));
+        if (load == nullptr || mask == nullptr)
+        {
+            load = llvm::dyn_cast<llvm::LoadInst>(preserved->getOperand(1));
+            mask = llvm::dyn_cast<llvm::ConstantInt>(preserved->getOperand(0));
+        }
+        if (load == nullptr || mask == nullptr || !load->isSimple() || !load->hasOneUse() ||
+            load->getPointerOperand() != store->getPointerOperand() ||
+            load->getParent() != store->getParent())
+            continue;
+
+        unsigned first_bit, bit_count;
+        if (mask->isZero() || !(~mask->getValue()).isShiftedMask(first_bit, bit_count) ||
+            first_bit % 8 != 0 || bit_count % 8 != 0)
+            continue;
+        auto const inserted = merge->getOperand(1 - side);
+        std::vector<llvm::Instruction*> dead_casts;
+        if (!can_widen_bitfield_value(inserted, dead_casts) ||
+            (llvm::computeKnownBits(inserted, layout).Zero & mask->getValue()) != mask->getValue())
+            continue;
+
+        // No alias analysis is needed: reject every intervening memory access,
+        // call or observable effect, even one that might in fact be independent.
+        auto next = load->getNextNode();
+        for (; next != nullptr && next != store; next = next->getNextNode())
+        {
+            if (llvm::isa<llvm::DbgInfoIntrinsic>(next))
+                continue;
+            if (next->mayReadOrWriteMemory() || next->mayHaveSideEffects() || llvm::isa<llvm::CallBase>(next))
+                break;
+        }
+        if (next != store)
+            continue;
+        for (auto const cast : dead_casts)
+            cast->eraseFromParent();
+
+        unsigned native_width = 8;
+        while (native_width < width)
+            native_width *= 2;
+        llvm::IRBuilder<> builder(store);
+        builder.SetCurrentDebugLocation(store->getDebugLoc());
+        auto const native_type = builder.getIntNTy(native_width);
+        auto const value = widen_bitfield_value(inserted, native_type, builder);
+        unsigned const byte_count = bit_count / 8;
+        unsigned const first_byte = layout.isLittleEndian()
+            ? first_bit / 8 : (width - first_bit - bit_count) / 8;
+        // Use only native 1/2/4/8-byte stores; a five-byte owner is a 4+1 split.
+        for (unsigned done = 0; done != byte_count;)
+        {
+            unsigned chunk = 8;
+            while (chunk > byte_count - done)
+                chunk /= 2;
+            unsigned const shift = layout.isLittleEndian()
+                ? first_bit + done * 8 : first_bit + (byte_count - done - chunk) * 8;
+            auto const part = builder.CreateTrunc(
+                shift == 0 ? value : builder.CreateLShr(value, shift), builder.getIntNTy(chunk * 8));
+            unsigned const offset = first_byte + done;
+            auto const address = offset == 0 ? store->getPointerOperand() : builder.CreateGEP(
+                builder.getInt8Ty(), store->getPointerOperand(),
+                llvm::ConstantInt::get(layout.getIndexType(store->getPointerOperand()->getType()), offset));
+            builder.CreateAlignedStore(part, address, llvm::commonAlignment(store->getAlign(), offset));
+            done += chunk;
+        }
+        store->eraseFromParent();
+        llvm::RecursivelyDeleteTriviallyDeadInstructions(merge);
+        return true;
+    }
+    return false;
+}
+
+
+static void eliminate_byte_aligned_bitfield_loads(llvm::Module* const llvm_module)
+{
+    for (auto& function : *llvm_module)
+    {
+        std::vector<llvm::StoreInst*> stores;
+        for (auto& block : function)
+            for (auto& instruction : block)
+                if (auto const store = llvm::dyn_cast<llvm::StoreInst>(&instruction))
+                    stores.push_back(store);
+        for (auto const store : stores)
+            narrow_masked_store(store, llvm_module->getDataLayout());
+    }
+}
+
+
 void simplify_llvm_file(std::filesystem::path const& src_llvm_file_pathname, std::filesystem::path const& dst_llvm_file_pathname)
 {
     TMPROF_BLOCK();
@@ -213,6 +403,7 @@ void simplify_llvm_file(std::filesystem::path const& src_llvm_file_pathname, std
     eliminate_switch_instructions(llvm_module.get());
     eliminate_const_expressions(llvm_module.get());
     eliminate_select_instructions(llvm_module.get());
+    eliminate_byte_aligned_bitfield_loads(llvm_module.get());
 
     {
         std::ofstream ostr(dst_llvm_file_pathname.string().c_str(), std::ios::binary);
