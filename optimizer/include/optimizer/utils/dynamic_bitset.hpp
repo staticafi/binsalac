@@ -48,7 +48,23 @@ class DynamicBitset
         }
     }
 
-    bool operator==(const DynamicBitset& other) const { return words_ == other.words_; }
+    bool operator==(const DynamicBitset& other) const
+    {
+        if (num_bits_ != other.num_bits_)
+            return false;
+
+        const std::size_t full_words = num_bits_ / BITS_PER_WORD;
+        for (std::size_t i = 0; i < full_words; ++i)
+            if (words_[i] != other.words_[i])
+                return false;
+
+        const std::size_t remaining_bits = num_bits_ % BITS_PER_WORD;
+        if (remaining_bits == 0)
+            return true;
+
+        const std::uint64_t mask = (1ULL << remaining_bits) - 1ULL;
+        return (words_[full_words] & mask) == (other.words_[full_words] & mask);
+    }
     bool operator!=(const DynamicBitset& other) const { return !(*this == other); }
 
     [[nodiscard]] const std::vector<std::uint64_t>& words() const { return words_; }
