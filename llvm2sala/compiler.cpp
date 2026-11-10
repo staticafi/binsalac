@@ -945,6 +945,7 @@ void Compiler::compile_basic_block(llvm::BasicBlock& llvm_block, sala::BasicBloc
             {
                 case llvm::Intrinsic::dbg_declare:
                 case llvm::Intrinsic::dbg_value:
+                case llvm::Intrinsic::dbg_assign:
                 case llvm::Intrinsic::dbg_label:
                     continue;
                 default:
