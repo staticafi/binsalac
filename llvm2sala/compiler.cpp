@@ -1511,16 +1511,15 @@ Compiler::MemoryObject Compiler::signed_integer_operand(llvm::Value* const llvm_
         return source;
     // Sala signed operations use the storage sign bit, not LLVM's logical one.
     // Keep the original value unchanged for its unsigned and bitwise consumers.
-    ASSUMPTION(used_bits < all_bits && alloc_bytes <= 8U &&
-               (alloc_bytes & (alloc_bytes - 1U)) == 0U);
+    ASSUMPTION(used_bits < all_bits);
     auto const mapping = compiled_basic_block()->last_instruction_ref().source_back_mapping();
     auto& variable = compiled_function()->push_back_local_variable();
     variable.set_num_bytes(alloc_bytes);
     variable.source_back_mapping() = mapping;
     MemoryObject const normalized{ variable.index(), sala::Instruction::Descriptor::LOCAL };
-    std::uint64_t const shift = all_bits - used_bits;
+    llvm::APInt const shift(static_cast<unsigned>(all_bits), all_bits - used_bits);
     auto const shift_index = numeric_constant_index_impl(
-        reinterpret_cast<std::uint8_t const*>(&shift), alloc_bytes);
+        reinterpret_cast<std::uint8_t const*>(shift.getRawData()), alloc_bytes);
     {
         auto& instr = compiled_basic_block()->last_instruction_ref();
         instr.set_opcode(sala::Instruction::Opcode::SHL);
@@ -1551,12 +1550,12 @@ void Compiler::clear_integer_result_padding(llvm::Instruction& llvm_instruction)
     auto const all_bits = 8U * alloc_bytes;
     if (used_bits == all_bits)
         return;
-    ASSUMPTION(used_bits < all_bits && all_bits <= 64U);
+    ASSUMPTION(used_bits < all_bits);
     auto const mapping = compiled_basic_block()->last_instruction_ref().source_back_mapping();
     auto const result = memory_object(llvm_instruction);
-    std::uint64_t const mask = make_clear_mask(used_bits, all_bits);
+    auto const mask = llvm::APInt::getLowBitsSet(static_cast<unsigned>(all_bits), used_bits);
     auto const mask_index = numeric_constant_index_impl(
-        reinterpret_cast<std::uint8_t const*>(&mask), alloc_bytes);
+        reinterpret_cast<std::uint8_t const*>(mask.getRawData()), alloc_bytes);
     auto& instr = compiled_basic_block()->push_back_instruction();
     instr.source_back_mapping() = mapping;
     instr.set_opcode(sala::Instruction::Opcode::AND);
