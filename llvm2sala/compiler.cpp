@@ -1363,43 +1363,41 @@ void Compiler::compile_instruction_mul(llvm::BinaryOperator& llvm_instruction, s
 }
 
 
-void Compiler::compile_instruction_div(llvm::BinaryOperator& llvm_instruction, sala::Instruction& sala_instruction)
+void Compiler::compile_instruction_div(llvm::BinaryOperator& llvm_instruction, sala::Instruction&)
 {
-    auto& self = memory_object(llvm_instruction);
-    auto& op0 = memory_object(llvm_instruction.getOperand(0));
-    auto& op1 = memory_object(llvm_instruction.getOperand(1));
-
-    sala_instruction.set_opcode(sala::Instruction::Opcode::DIV);
-
-    if (llvm_instruction.getOpcode() == llvm::Instruction::FDiv)
-        sala_instruction.set_modifier(sala::Instruction::Modifier::FLOATING);
-    else if (llvm_instruction.getOpcode() == llvm::Instruction::SDiv)
-        sala_instruction.set_modifier(sala::Instruction::Modifier::SIGNED);
-    else
-        sala_instruction.set_modifier(sala::Instruction::Modifier::UNSIGNED);
-
-    push_back_operand(sala_instruction, self);
-    push_back_operand(sala_instruction, op0);
-    push_back_operand(sala_instruction, op1);
+    bool const is_signed = llvm_instruction.getOpcode() == llvm::Instruction::SDiv;
+    auto const op0 = is_signed ? signed_integer_operand(llvm_instruction.getOperand(0))
+                              : memory_object(llvm_instruction.getOperand(0));
+    auto const op1 = is_signed ? signed_integer_operand(llvm_instruction.getOperand(1))
+                              : memory_object(llvm_instruction.getOperand(1));
+    auto& instr = compiled_basic_block()->last_instruction_ref();
+    instr.set_opcode(sala::Instruction::Opcode::DIV);
+    instr.set_modifier(llvm_instruction.getOpcode() == llvm::Instruction::FDiv ?
+        sala::Instruction::Modifier::FLOATING : is_signed ?
+        sala::Instruction::Modifier::SIGNED : sala::Instruction::Modifier::UNSIGNED);
+    push_back_operand(instr, memory_object(llvm_instruction));
+    push_back_operand(instr, op0);
+    push_back_operand(instr, op1);
+    if (is_signed)
+        clear_integer_result_padding(llvm_instruction);
 }
 
 
-void Compiler::compile_instruction_rem(llvm::BinaryOperator& llvm_instruction, sala::Instruction& sala_instruction)
+void Compiler::compile_instruction_rem(llvm::BinaryOperator& llvm_instruction, sala::Instruction&)
 {
-    auto& self = memory_object(llvm_instruction);
-    auto& op0 = memory_object(llvm_instruction.getOperand(0));
-    auto& op1 = memory_object(llvm_instruction.getOperand(1));
-
-    sala_instruction.set_opcode(sala::Instruction::Opcode::REM);
-
-    if (llvm_instruction.getOpcode() == llvm::Instruction::SRem)
-        sala_instruction.set_modifier(sala::Instruction::Modifier::SIGNED);
-    else
-        sala_instruction.set_modifier(sala::Instruction::Modifier::UNSIGNED);
-
-    push_back_operand(sala_instruction, self);
-    push_back_operand(sala_instruction, op0);
-    push_back_operand(sala_instruction, op1);
+    bool const is_signed = llvm_instruction.getOpcode() == llvm::Instruction::SRem;
+    auto const op0 = is_signed ? signed_integer_operand(llvm_instruction.getOperand(0))
+                              : memory_object(llvm_instruction.getOperand(0));
+    auto const op1 = is_signed ? signed_integer_operand(llvm_instruction.getOperand(1))
+                              : memory_object(llvm_instruction.getOperand(1));
+    auto& instr = compiled_basic_block()->last_instruction_ref();
+    instr.set_opcode(sala::Instruction::Opcode::REM);
+    instr.set_modifier(is_signed ? sala::Instruction::Modifier::SIGNED : sala::Instruction::Modifier::UNSIGNED);
+    push_back_operand(instr, memory_object(llvm_instruction));
+    push_back_operand(instr, op0);
+    push_back_operand(instr, op1);
+    if (is_signed)
+        clear_integer_result_padding(llvm_instruction);
 }
 
 
@@ -1459,18 +1457,17 @@ void Compiler::compile_instruction_shl(llvm::BinaryOperator& llvm_instruction, s
 }
 
 
-void Compiler::compile_instruction_ashr(llvm::BinaryOperator& llvm_instruction, sala::Instruction& sala_instruction)
+void Compiler::compile_instruction_ashr(llvm::BinaryOperator& llvm_instruction, sala::Instruction&)
 {
-    auto& self = memory_object(llvm_instruction);
-    auto& op0 = memory_object(llvm_instruction.getOperand(0));
-    auto& op1 = memory_object(llvm_instruction.getOperand(1));
-
-    sala_instruction.set_opcode(sala::Instruction::Opcode::SHR);
-    sala_instruction.set_modifier(sala::Instruction::Modifier::SIGNED);
-
-    push_back_operand(sala_instruction, self);
-    push_back_operand(sala_instruction, op0);
-    push_back_operand(sala_instruction, op1);
+    auto const op0 = signed_integer_operand(llvm_instruction.getOperand(0));
+    auto const op1 = memory_object(llvm_instruction.getOperand(1));
+    auto& instr = compiled_basic_block()->last_instruction_ref();
+    instr.set_opcode(sala::Instruction::Opcode::SHR);
+    instr.set_modifier(sala::Instruction::Modifier::SIGNED);
+    push_back_operand(instr, memory_object(llvm_instruction));
+    push_back_operand(instr, op0);
+    push_back_operand(instr, op1);
+    clear_integer_result_padding(llvm_instruction);
 }
 
 
@@ -1502,20 +1499,90 @@ void Compiler::compile_instruction_fneg(llvm::UnaryOperator& llvm_instruction, s
 }
 
 
-void Compiler::compile_instruction_cast(llvm::CastInst& llvm_instruction, sala::Instruction& sala_instruction)
+Compiler::MemoryObject Compiler::signed_integer_operand(llvm::Value* const llvm_value)
 {
+    auto const source = memory_object(llvm_value);
+    if (!llvm_value->getType()->isIntegerTy())
+        return source;
+    auto const used_bits = llvm::cast<llvm::IntegerType>(llvm_value->getType())->getBitWidth();
+    auto const alloc_bytes = llvm_sizeof(llvm_value->getType(), module());
+    auto const all_bits = 8U * alloc_bytes;
+    if (used_bits == all_bits)
+        return source;
+    // Sala signed operations use the storage sign bit, not LLVM's logical one.
+    // Keep the original value unchanged for its unsigned and bitwise consumers.
+    ASSUMPTION(used_bits < all_bits && alloc_bytes <= 8U &&
+               (alloc_bytes & (alloc_bytes - 1U)) == 0U);
+    auto const mapping = compiled_basic_block()->last_instruction_ref().source_back_mapping();
+    auto& variable = compiled_function()->push_back_local_variable();
+    variable.set_num_bytes(alloc_bytes);
+    variable.source_back_mapping() = mapping;
+    MemoryObject const normalized{ variable.index(), sala::Instruction::Descriptor::LOCAL };
+    std::uint64_t const shift = all_bits - used_bits;
+    auto const shift_index = numeric_constant_index_impl(
+        reinterpret_cast<std::uint8_t const*>(&shift), alloc_bytes);
+    {
+        auto& instr = compiled_basic_block()->last_instruction_ref();
+        instr.set_opcode(sala::Instruction::Opcode::SHL);
+        push_back_operand(instr, normalized);
+        push_back_operand(instr, source);
+        instr.push_back_operand(shift_index, sala::Instruction::Descriptor::CONSTANT);
+    }
+    {
+        auto& instr = compiled_basic_block()->push_back_instruction();
+        instr.source_back_mapping() = mapping;
+        instr.set_opcode(sala::Instruction::Opcode::SHR);
+        instr.set_modifier(sala::Instruction::Modifier::SIGNED);
+        push_back_operand(instr, normalized);
+        push_back_operand(instr, normalized);
+        instr.push_back_operand(shift_index, sala::Instruction::Descriptor::CONSTANT);
+    }
+    // Leave an empty slot for the consuming instruction, as comparison lowering
+    // already does when it materializes function addresses.
+    compiled_basic_block()->push_back_instruction().source_back_mapping() = mapping;
+    return normalized;
+}
+
+
+void Compiler::clear_integer_result_padding(llvm::Instruction& llvm_instruction)
+{
+    auto const used_bits = llvm::cast<llvm::IntegerType>(llvm_instruction.getType())->getBitWidth();
+    auto const alloc_bytes = llvm_sizeof(llvm_instruction.getType(), module());
+    auto const all_bits = 8U * alloc_bytes;
+    if (used_bits == all_bits)
+        return;
+    ASSUMPTION(used_bits < all_bits && all_bits <= 64U);
+    auto const mapping = compiled_basic_block()->last_instruction_ref().source_back_mapping();
+    auto const result = memory_object(llvm_instruction);
+    std::uint64_t const mask = make_clear_mask(used_bits, all_bits);
+    auto const mask_index = numeric_constant_index_impl(
+        reinterpret_cast<std::uint8_t const*>(&mask), alloc_bytes);
+    auto& instr = compiled_basic_block()->push_back_instruction();
+    instr.source_back_mapping() = mapping;
+    instr.set_opcode(sala::Instruction::Opcode::AND);
+    push_back_operand(instr, result);
+    push_back_operand(instr, result);
+    instr.push_back_operand(mask_index, sala::Instruction::Descriptor::CONSTANT);
+}
+
+
+void Compiler::compile_instruction_cast(llvm::CastInst& llvm_instruction, sala::Instruction&)
+{
+    bool const is_signed = llvm_instruction.getOpcode() == llvm::Instruction::SExt;
+    auto const source = is_signed ? signed_integer_operand(llvm_instruction.getOperand(0))
+                                 : memory_object(llvm_instruction.getOperand(0));
+    auto& instr = compiled_basic_block()->last_instruction_ref();
     if (llvm_sizeof(llvm_instruction.getType(), module()) == llvm_sizeof(llvm_instruction.getOperand(0)->getType(), module()))
-        sala_instruction.set_opcode(sala::Instruction::Opcode::COPY);
+        instr.set_opcode(sala::Instruction::Opcode::COPY);
     else
     {
-        sala_instruction.set_opcode(sala::Instruction::Opcode::EXTEND);
-        sala_instruction.set_modifier(llvm_instruction.getOpcode() == llvm::Instruction::SExt ?
-                sala::Instruction::Modifier::SIGNED : sala::Instruction::Modifier::UNSIGNED
-                );
+        instr.set_opcode(sala::Instruction::Opcode::EXTEND);
+        instr.set_modifier(is_signed ? sala::Instruction::Modifier::SIGNED : sala::Instruction::Modifier::UNSIGNED);
     }
-
-    push_back_operand(sala_instruction, memory_object(llvm_instruction));
-    push_back_operand(sala_instruction, memory_object(llvm_instruction.getOperand(0)));
+    push_back_operand(instr, memory_object(llvm_instruction));
+    push_back_operand(instr, source);
+    if (is_signed)
+        clear_integer_result_padding(llvm_instruction);
 }
 
 
@@ -1580,16 +1647,14 @@ void Compiler::compile_instruction_cast(llvm::FPTruncInst& llvm_instruction, sal
 }
 
 
-void Compiler::compile_instruction_cast(llvm::SIToFPInst& llvm_instruction, sala::Instruction& sala_instruction)
+void Compiler::compile_instruction_cast(llvm::SIToFPInst& llvm_instruction, sala::Instruction&)
 {
-    auto& self = memory_object(llvm_instruction);
-    auto& op0 = memory_object(llvm_instruction.getOperand(0));
-
-    sala_instruction.set_opcode(sala::Instruction::Opcode::I2F);
-    sala_instruction.set_modifier(sala::Instruction::Modifier::SIGNED);
-
-    push_back_operand(sala_instruction, self);
-    push_back_operand(sala_instruction, op0);
+    auto const source = signed_integer_operand(llvm_instruction.getOperand(0));
+    auto& instr = compiled_basic_block()->last_instruction_ref();
+    instr.set_opcode(sala::Instruction::Opcode::I2F);
+    instr.set_modifier(sala::Instruction::Modifier::SIGNED);
+    push_back_operand(instr, memory_object(llvm_instruction));
+    push_back_operand(instr, source);
 }
 
 
@@ -1806,8 +1871,9 @@ void Compiler::compile_instruction_cmp(llvm::CmpInst& llvm_instruction, sala::In
 {
     auto const sala_instruction_back_mapping{ sala_instruction.source_back_mapping() };
 
-    auto const& build_cmp_operand = [this,&sala_instruction_back_mapping](llvm::Value* const llvm_param) {
-        auto const llvm_param_mo{ memory_object(llvm_param) };
+    auto const& build_cmp_operand = [this,&sala_instruction_back_mapping,&llvm_instruction](llvm::Value* const llvm_param) {
+        auto const llvm_param_mo = llvm::CmpInst::isSigned(llvm_instruction.getPredicate()) ?
+            signed_integer_operand(llvm_param) : memory_object(llvm_param);
         if (llvm_param_mo.descriptor != sala::Instruction::Descriptor::FUNCTION)
             return llvm_param_mo;
 

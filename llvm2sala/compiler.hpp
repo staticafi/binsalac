@@ -65,6 +65,8 @@ private:
     };
 
     std::uint32_t numeric_constant_index_impl(std::uint8_t const* const value_ptr, std::size_t const num_bytes);
+    MemoryObject signed_integer_operand(llvm::Value* llvm_value);
+    void clear_integer_result_padding(llvm::Instruction& llvm_instruction);
 
     void compile_constant(
         llvm::Constant const* llvm_constant,
