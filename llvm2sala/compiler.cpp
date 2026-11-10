@@ -738,25 +738,26 @@ void Compiler::compile_constant(
     }
     else if (auto llvm_float = llvm::dyn_cast<llvm::ConstantFP>(llvm_constant))
     {
-        if (llvm_float->getType()->isFloatTy())
+        auto* const type = llvm_float->getType();
+        if (type->isFloatTy() || type->isDoubleTy() || type->isX86_FP80Ty() || type->isFP128Ty())
         {
-            float data = llvm_float->getValue().convertToFloat();
-            copy_bytes_of_value((std::uint8_t const *)&data, sizeof(data), sala_constant);
-        }
-        else if (llvm_float->getType()->isDoubleTy())
-        {
-            double data = llvm_float->getValue().convertToDouble();
-            copy_bytes_of_value((std::uint8_t const *)&data, sizeof(data), sala_constant);
-        }
-        else if (llvm_float->getType()->isX86_FP80Ty() || llvm_float->getType()->isFP128Ty())
-        {
-            // WARNING: Here we are not correct as we represent 80-bit and 128-bit floats as 64-bit floats.
-            unsigned int constexpr NUM_HEX_CHARS{ 2U * sizeof(double) };
-            char hex_string[NUM_HEX_CHARS + 1U];
-            llvm_float->getValue().convertToHexString(hex_string, NUM_HEX_CHARS, false, llvm::RoundingMode::TowardZero);
-            hex_string[NUM_HEX_CHARS] = 0;
-            double data = std::strtod(hex_string, nullptr);
-            copy_bytes_of_value((std::uint8_t const *)&data, sizeof(data), sala_constant);
+            // Serialize the representation, not a host floating-point conversion:
+            // conversions can round extended values and alter NaN payloads.
+            auto const bits = llvm_float->getValueAPF().bitcastToAPInt();
+            std::size_t const value_bytes = bits.getBitWidth() / 8U;
+            std::size_t const alloc_bytes = llvm_sizeof(type, module());
+            ASSUMPTION(bits.getBitWidth() % 8U == 0U && value_bytes <= alloc_bytes);
+            bool const little_endian = module().getDataLayout().isLittleEndian();
+            for (std::size_t i = 0U; i < value_bytes; ++i)
+            {
+                auto const byte_index = little_endian ? i : value_bytes - i - 1U;
+                sala_constant.push_back_byte(
+                    static_cast<std::uint8_t>(bits.extractBitsAsZExtValue(8U, 8U * byte_index)));
+            }
+            // Allocation padding follows the stored value (e.g. x86_fp80 arrays
+            // have 10 value bytes and a 12- or 16-byte element stride).
+            for (std::size_t i = value_bytes; i < alloc_bytes; ++i)
+                sala_constant.push_back_byte(0U);
         }
         else UNREACHABLE();
     }
