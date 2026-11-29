@@ -309,9 +309,11 @@ void collect_uses_and_defs(const program::InstructionIR_sptr& instruction,
     }
 }
 
-void apply_backward_transfer(const program::InstructionIR_sptr& instruction,
-                             const LiveSet& memory, const LiveSet& live_after,
-                             LiveSet& live_before)
+namespace
+{
+template <typename Set>
+void backward_transfer(const program::InstructionIR_sptr& instruction,
+                       const LiveSet& memory, const Set& live_after, Set& live_before)
 {
     ASSUMPTION(instruction != nullptr);
 
@@ -331,8 +333,10 @@ void apply_backward_transfer(const program::InstructionIR_sptr& instruction,
         live_before.insert(use);
     }
 }
-bool is_instruction_removable(const program::InstructionIR_sptr& instruction,
-                              const LiveSet&                     live_after)
+
+template <typename Set>
+bool instruction_removable(const program::InstructionIR_sptr& instruction,
+                           const Set& live_after)
 {
     ASSUMPTION(instruction != nullptr);
 
@@ -362,6 +366,34 @@ bool is_instruction_removable(const program::InstructionIR_sptr& instruction,
     }
 
     return true;
+}
+
+} // namespace
+
+void apply_backward_transfer(const program::InstructionIR_sptr& instruction,
+                             const LiveSet& memory, const LiveSet& live_after,
+                             LiveSet& live_before)
+{
+    backward_transfer(instruction, memory, live_after, live_before);
+}
+
+void apply_backward_transfer(const program::InstructionIR_sptr& instruction,
+                             const LiveSet& memory, const CompactLiveSet& live_after,
+                             CompactLiveSet& live_before)
+{
+    backward_transfer(instruction, memory, live_after, live_before);
+}
+
+bool is_instruction_removable(const program::InstructionIR_sptr& instruction,
+                              const LiveSet& live_after)
+{
+    return instruction_removable(instruction, live_after);
+}
+
+bool is_instruction_removable(const program::InstructionIR_sptr& instruction,
+                              const CompactLiveSet& live_after)
+{
+    return instruction_removable(instruction, live_after);
 }
 
 } // namespace optimizer::utils::liveness

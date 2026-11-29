@@ -34,8 +34,8 @@ std::string me()
     return oss.str();
 }
 
-void add_block_uses_before_defs(const utils::LiveSet& uses, utils::LiveSet& block_use,
-                                const utils::LiveSet& block_def)
+void add_block_uses_before_defs(const utils::LiveSet& uses, utils::CompactLiveSet& block_use,
+                                const utils::CompactLiveSet& block_def)
 {
     for (const auto& use : uses)
     {
@@ -46,7 +46,7 @@ void add_block_uses_before_defs(const utils::LiveSet& uses, utils::LiveSet& bloc
     }
 }
 
-void add_block_defs(const utils::LiveSet& defs, utils::LiveSet& block_def)
+void add_block_defs(const utils::LiveSet& defs, utils::CompactLiveSet& block_def)
 {
     for (const auto& def : defs)
     {
@@ -66,7 +66,7 @@ std::size_t pop_worklist(std::queue<std::size_t>& worklist, std::vector<bool>& i
 
 void update_removable_instruction_set(const program::InstructionIR_sptr&  instruction,
                                       const utils::LiveSet&               memory,
-                                      utils::LiveSet&                     live,
+                                      utils::CompactLiveSet&              live,
                                       metadata::liveness::BasicBlockMeta& bb_meta)
 {
     ASSUMPTION(instruction != nullptr);
@@ -76,7 +76,7 @@ void update_removable_instruction_set(const program::InstructionIR_sptr&  instru
         bb_meta.removable_instructions.insert(instruction.get());
     }
 
-    utils::LiveSet live_before;
+    utils::CompactLiveSet live_before;
     utils::apply_backward_transfer(instruction, memory, live, live_before);
     live = std::move(live_before);
 }
@@ -86,7 +86,8 @@ class FunctionContext
   public:
     explicit FunctionContext(program::FunctionIR_sptr function)
         : function_{std::move(function)}, cfg_{function_},
-          memory_{utils::memory_read_set(*function_)}
+          memory_{utils::memory_read_set(*function_)},
+          index_{make_operand_index()}
     {
         ASSUMPTION(function_ != nullptr);
     }
@@ -103,6 +104,25 @@ class FunctionContext
     }
 
   private:
+    std::shared_ptr<const utils::LiveOperandIndex> make_operand_index() const
+    {
+        auto operands = memory_;
+        for (std::size_t block = 0; block < cfg_.size(); ++block)
+        {
+            for (const auto& instruction : cfg_.block(block)->get_instructions())
+            {
+                for (const auto& operand : instruction->get_operands())
+                {
+                    if (utils::is_trackable_operand(operand))
+                    {
+                        operands.insert(operand);
+                    }
+                }
+            }
+        }
+        return std::make_shared<const utils::LiveOperandIndex>(operands);
+    }
+
     std::string info() const
     {
         const auto program = function_->get_program();
@@ -135,8 +155,8 @@ class FunctionContext
     {
         LOG(LSL_DEBUG, me() << info() << "Initializing block-local sets");
 
-        block_use_.assign(cfg_.size(), {});
-        block_def_.assign(cfg_.size(), {});
+        block_use_.assign(cfg_.size(), utils::CompactLiveSet(index_));
+        block_def_.assign(cfg_.size(), utils::CompactLiveSet(index_));
 
         for (std::size_t block = 0; block < cfg_.size(); ++block)
         {
@@ -164,8 +184,8 @@ class FunctionContext
 
     void init_states()
     {
-        live_in_.assign(cfg_.size(), {});
-        live_out_.assign(cfg_.size(), {});
+        live_in_.assign(cfg_.size(), utils::CompactLiveSet(index_));
+        live_out_.assign(cfg_.size(), utils::CompactLiveSet(index_));
     }
 
     void solve()
@@ -256,9 +276,9 @@ class FunctionContext
                                 in_worklist);
     }
 
-    utils::LiveSet compute_live_out(std::size_t block) const
+    utils::CompactLiveSet compute_live_out(std::size_t block) const
     {
-        utils::LiveSet live_out;
+        utils::CompactLiveSet live_out(index_);
 
         for (const auto succ : cfg_.successors(block))
         {
@@ -268,15 +288,13 @@ class FunctionContext
         return live_out;
     }
 
-    void add_successor_live_in(std::size_t succ, utils::LiveSet& live_out) const
+    void add_successor_live_in(std::size_t succ, utils::CompactLiveSet& live_out) const
     {
-        for (const auto& operand : live_in_[succ])
-        {
-            live_out.insert(operand);
-        }
+        live_out.union_with(live_in_[succ]);
     }
 
-    utils::LiveSet compute_live_in(std::size_t block, const utils::LiveSet& live_out) const
+    utils::CompactLiveSet compute_live_in(std::size_t block,
+                                          const utils::CompactLiveSet& live_out) const
     {
         auto live_in = live_out;
 
@@ -286,23 +304,18 @@ class FunctionContext
         return live_in;
     }
 
-    void remove_block_defs(std::size_t block, utils::LiveSet& live_in) const
+    void remove_block_defs(std::size_t block, utils::CompactLiveSet& live_in) const
     {
-        for (const auto& def : block_def_[block])
-        {
-            live_in.erase(def);
-        }
+        live_in.subtract(block_def_[block]);
     }
 
-    void add_block_uses(std::size_t block, utils::LiveSet& live_in) const
+    void add_block_uses(std::size_t block, utils::CompactLiveSet& live_in) const
     {
-        for (const auto& use : block_use_[block])
-        {
-            live_in.insert(use);
-        }
+        live_in.union_with(block_use_[block]);
     }
 
-    void update_state_if_changed(std::size_t block, utils::LiveSet new_in, utils::LiveSet new_out,
+    void update_state_if_changed(std::size_t block, utils::CompactLiveSet new_in,
+                                 utils::CompactLiveSet new_out,
                                  std::queue<std::size_t>& worklist, std::vector<bool>& in_worklist)
     {
         if (new_out == live_out_[block] && new_in == live_in_[block])
@@ -357,7 +370,7 @@ class FunctionContext
     void compute_removable_instructions(std::size_t                         block,
                                         metadata::liveness::BasicBlockMeta& bb_meta) const
     {
-        utils::LiveSet live = bb_meta.live_out;
+        utils::CompactLiveSet live = bb_meta.live_out;
 
         const auto& instructions = cfg_.block(block)->get_instructions();
 
@@ -372,10 +385,12 @@ class FunctionContext
     utils::view::FlattenedCFGView cfg_;
     utils::LiveSet                memory_;
 
-    std::vector<utils::LiveSet> block_use_;
-    std::vector<utils::LiveSet> block_def_;
-    std::vector<utils::LiveSet> live_in_;
-    std::vector<utils::LiveSet> live_out_;
+    std::shared_ptr<const utils::LiveOperandIndex> index_;
+
+    std::vector<utils::CompactLiveSet> block_use_;
+    std::vector<utils::CompactLiveSet> block_def_;
+    std::vector<utils::CompactLiveSet> live_in_;
+    std::vector<utils::CompactLiveSet> live_out_;
 };
 
 class Impl

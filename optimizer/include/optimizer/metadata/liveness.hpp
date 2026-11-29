@@ -15,7 +15,7 @@ using LivenessMetaEntry = ConcreteMetaEntry<BaseEntryI, MetaKey::LIVENESS>;
 
 struct BasicBlockMeta final : LivenessMetaEntry<BasicBlockMetaEntryI>
 {
-    utils::LiveSet                                          live_out{};
+    utils::CompactLiveSet                                   live_out{};
     optimizer::utils::SparseSet<program::InstructionIR_raw> removable_instructions{};
 };
 

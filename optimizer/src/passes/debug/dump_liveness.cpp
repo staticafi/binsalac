@@ -218,7 +218,7 @@ struct Impl
                     basic_block->get_metadata().get<metadata::liveness::BasicBlockMeta>();
 
             out << utils::get_offset(offset) << " >>LIVE_OUT: ";
-            serialize_live_set(out, meta.live_out);
+            serialize_live_set(out, meta.live_out.materialize());
             out << "<<\n";
 
             out << utils::get_offset(offset) << " >>REMOVABLE: {";

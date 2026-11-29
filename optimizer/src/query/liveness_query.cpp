@@ -87,7 +87,7 @@ void LivenessQueryFunction::rebuild_basic_block_cache(
 
     const auto& bb_meta = get_basic_block_meta(basic_block);
 
-    utils::LiveSet live_after = bb_meta.live_out;
+    utils::LiveSet live_after = bb_meta.live_out.materialize();
 
     const auto& instructions = basic_block->get_instructions();
 
@@ -179,7 +179,7 @@ bool LivenessQueryFunction::is_removable(const program::InstructionIR_sptr& inst
 const utils::LiveSet&
 LivenessQueryFunction::basic_block_live_out(const program::BasicBlockIR_csptr& basic_block) const
 {
-    return get_basic_block_meta(basic_block).live_out;
+    return get_basic_block_meta(basic_block).live_out.values();
 }
 
 const optimizer::utils::SparseSet<program::InstructionIR_raw>&

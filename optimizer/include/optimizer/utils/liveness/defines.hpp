@@ -3,13 +3,10 @@
 
 #include <optimizer/programIR/instruction_ir.hpp>
 #include <optimizer/programIR/ir_types.hpp>
-#include <optimizer/utils/sparse_set.hpp>
+#include <optimizer/utils/liveness/compact_set.hpp>
 
 namespace optimizer::utils::liveness
 {
-using Operand = program::OperandIR_raw;
-using LiveSet = optimizer::utils::SparseSet<Operand>;
-
 bool is_trackable_operand(const Operand& operand) noexcept;
 
 bool is_written_operand(sala::Instruction::Opcode opcode, std::size_t operand_index) noexcept;
@@ -27,8 +24,15 @@ void apply_backward_transfer(const program::InstructionIR_sptr& instruction,
                              const LiveSet& memory, const LiveSet& live_after,
                              LiveSet& live_before);
 
+void apply_backward_transfer(const program::InstructionIR_sptr& instruction,
+                             const LiveSet& memory, const CompactLiveSet& live_after,
+                             CompactLiveSet& live_before);
+
 bool is_instruction_removable(const program::InstructionIR_sptr& instruction,
                               const LiveSet&                     live_after);
+
+bool is_instruction_removable(const program::InstructionIR_sptr& instruction,
+                              const CompactLiveSet&              live_after);
 
 } // namespace optimizer::utils::liveness
 
