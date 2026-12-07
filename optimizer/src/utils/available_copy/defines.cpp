@@ -182,6 +182,7 @@ bool is_direct_def_opcode(const sala::Instruction::Opcode opcode)
     case Op::ALLOCA:
     case Op::STACKSAVE:
     case Op::MALLOC:
+    case Op::ALIGNED_MALLOC:
     case Op::ADD:
     case Op::SUB:
     case Op::MUL:

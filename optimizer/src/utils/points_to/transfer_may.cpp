@@ -808,6 +808,7 @@ void apply_transfer_may(const MayTransferContextBundle& context)
         return apply_transfer_may_alloca(context);
 
     case sala::Instruction::Opcode::MALLOC:
+    case sala::Instruction::Opcode::ALIGNED_MALLOC:
         return apply_transfer_may_malloc(context);
 
     case sala::Instruction::Opcode::I2P:

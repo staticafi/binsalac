@@ -8,6 +8,15 @@ add_subdirectory(./optimizer)
 add_subdirectory(./sala2sala)
     message("  sala2sala")
 
+if(BUILD_TESTING)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME salac-aligned-alloc
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/aligned_alloc.py"
+                "$<TARGET_FILE:llvm2sala>" "$<TARGET_FILE:sala2sala>")
+    endif()
+endif()
+
 if(DEFINED BINSALAC_INSTALL_DIR)
     install(PROGRAMS
         "./salac.py"

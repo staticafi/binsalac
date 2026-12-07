@@ -138,7 +138,19 @@ static sala::Instruction::Opcode get_interpreted_function_opcode(
     )
 {
     if (llvm_function->isDeclaration())
-        return  get_interpreted_function_opcode(llvm_function->getName().str(), failure_opcode);
+    {
+        if (llvm_function->getName() == "aligned_alloc")
+        {
+            auto const* type = llvm_function->getFunctionType();
+            auto const bits = llvm_function->getParent()->getDataLayout().getPointerSizeInBits();
+            if (!type->isVarArg() && type->getNumParams() == 2 &&
+                type->getReturnType()->isPointerTy() && type->getReturnType()->getPointerAddressSpace() == 0 &&
+                type->getParamType(0)->isIntegerTy(bits) && type->getParamType(1)->isIntegerTy(bits))
+                return sala::Instruction::Opcode::ALIGNED_MALLOC;
+            return failure_opcode;
+        }
+        return get_interpreted_function_opcode(llvm_function->getName().str(), failure_opcode);
+    }
     return failure_opcode;
 }
 
@@ -151,6 +163,23 @@ static sala::Instruction::Opcode get_interpreted_function_opcode(
     if (auto llvm_function = llvm::dyn_cast<llvm::Function const>(llvm_value))
         return get_interpreted_function_opcode(llvm_function, failure_opcode);
     return failure_opcode;
+}
+
+
+// Clang emits this operand bundle for aligned_alloc with a runtime alignment.
+// The opcode already enforces precisely this fact. Do not drop other assumes.
+static bool is_aligned_alloc_assume(llvm::IntrinsicInst const& instr)
+{
+    auto const* condition = llvm::dyn_cast<llvm::ConstantInt>(instr.getArgOperand(0));
+    if (!condition || !condition->isOne() || instr.getNumOperandBundles() != 1)
+        return false;
+    auto const bundle = instr.getOperandBundleAt(0);
+    if (bundle.getTagName() != "align" || bundle.Inputs.size() != 2)
+        return false;
+    auto const* call = llvm::dyn_cast<llvm::CallInst>(bundle.Inputs[0].get());
+    return call && call->getCalledFunction() &&
+        get_interpreted_function_opcode(call->getCalledFunction()) == sala::Instruction::Opcode::ALIGNED_MALLOC &&
+        bundle.Inputs[1].get() == call->getArgOperand(0);
 }
 
 
@@ -587,8 +616,10 @@ void Compiler::run()
                         do_register_function = false;
                         break;
                 }
-            else if (get_interpreted_function_opcode(&*it) != sala::Instruction::Opcode::__INVALID__)
-                do_register_function = false;
+            else if (auto const op = get_interpreted_function_opcode(&*it); op != sala::Instruction::Opcode::__INVALID__)
+                // Direct aligned_alloc calls use the opcode, but an address-taken
+                // declaration still needs a function object for the indirect use.
+                do_register_function = op == sala::Instruction::Opcode::ALIGNED_MALLOC && it->hasAddressTaken();
 
             if (!do_register_function)
                 continue;
@@ -2144,6 +2175,14 @@ void Compiler::compile_instruction_call(llvm::CallInst& llvm_instruction, sala::
     {
         switch (llvm_intrinsic->getIntrinsicID())
         {
+        case llvm::Intrinsic::assume:
+            if (is_aligned_alloc_assume(*llvm_intrinsic))
+            {
+                sala_instruction.set_opcode(sala::Instruction::Opcode::NOP);
+                return;
+            }
+            NOT_IMPLEMENTED_YET();
+            return;
         case llvm::Intrinsic::memcpy:
             {
                 sala_instruction.set_opcode(sala::Instruction::Opcode::MEMCPY);
@@ -2284,7 +2323,11 @@ void Compiler::compile_instruction_call(llvm::CallInst& llvm_instruction, sala::
         }
     }
     else
+    {
         opcode = get_interpreted_function_opcode(llvm_instruction.getCalledOperand(), sala::Instruction::Opcode::CALL);
+        if (opcode == sala::Instruction::Opcode::ALIGNED_MALLOC && !llvm_instruction.getCalledFunction())
+            opcode = sala::Instruction::Opcode::CALL; // call through an incompatible prototype
+    }
 
     std::vector<MemoryObject> arguments;
     {

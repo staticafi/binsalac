@@ -140,6 +140,7 @@ class Impl
                 case sala::Instruction::Opcode::LOAD:
                 case sala::Instruction::Opcode::COPY:
                 case sala::Instruction::Opcode::MALLOC:
+                case sala::Instruction::Opcode::ALIGNED_MALLOC:
                 case sala::Instruction::Opcode::ADD:
                 case sala::Instruction::Opcode::SUB:
                 case sala::Instruction::Opcode::MUL:
