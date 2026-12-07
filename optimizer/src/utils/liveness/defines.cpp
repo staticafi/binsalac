@@ -109,6 +109,7 @@ bool is_written_operand(const sala::Instruction::Opcode opcode,
     case Op::ALLOCA:
     case Op::STACKSAVE:
     case Op::MALLOC:
+    case Op::ALIGNED_MALLOC:
     case Op::ADD:
     case Op::SUB:
     case Op::MUL:
@@ -196,6 +197,7 @@ bool is_pure_dead_def_candidate(const program::InstructionIR_sptr& instruction)
     case Op::MOVEPTR:
     case Op::ALLOCA:
     case Op::MALLOC:
+    case Op::ALIGNED_MALLOC:
     case Op::ADD:
     case Op::SUB:
     case Op::MUL:

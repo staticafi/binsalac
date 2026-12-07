@@ -474,6 +474,7 @@ std::size_t get_relevant_operands_count(const program::InstructionIR& instructio
     case sala::Instruction::Opcode::MEMSET:
     case sala::Instruction::Opcode::ALLOCA:
     case sala::Instruction::Opcode::MALLOC:
+    case sala::Instruction::Opcode::ALIGNED_MALLOC:
     case sala::Instruction::Opcode::STACKRESTORE:
     case sala::Instruction::Opcode::ADD:
     case sala::Instruction::Opcode::SUB:
