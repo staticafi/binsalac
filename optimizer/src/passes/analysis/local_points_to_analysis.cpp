@@ -179,7 +179,6 @@ class FunctionContext
     void init_states()
     {
         out_may_.resize(cfg_.size());
-        has_out_.assign(cfg_.size(), false);
         in_may_scratch_.clear();
     }
 
@@ -215,7 +214,7 @@ class FunctionContext
 
     bool is_solved_reachable_block(std::size_t block) const
     {
-        return cfg_.reachable(block) && has_out_[block];
+        return cfg_.reachable(block) && out_may_[block] != nullptr;
     }
 
     void solve()
@@ -247,7 +246,7 @@ class FunctionContext
         LOG(LSL_DEBUG, me() << info() << "Solved data-flow: iterations=" << iterations);
     }
 
-    void reset_solver_state() { std::fill(has_out_.begin(), has_out_.end(), false); }
+    void reset_solver_state() { std::fill(out_may_.begin(), out_may_.end(), nullptr); }
 
     void enqueue_entry(std::queue<std::size_t>& worklist, std::vector<bool>& in_worklist) const
     {
@@ -280,7 +279,8 @@ class FunctionContext
 
     bool block_out_changed(std::size_t block, const MayAnalysisState& may) const
     {
-        return !has_out_[block] || out_may_[block] != may;
+        const auto& snapshot = out_may_[block];
+        return !snapshot || *snapshot != may;
     }
 
     void build_in_state(std::size_t block, MayAnalysisState& may_in) const
@@ -328,12 +328,10 @@ class FunctionContext
     {
         for (const auto pred : cfg_.predecessors(block))
         {
-            if (!has_out_[pred])
+            if (const auto& snapshot = out_may_[pred])
             {
-                continue;
+                merge_state(may_in, *snapshot, initialized);
             }
-
-            merge_state(may_in, out_may_[pred], initialized);
         }
     }
 
@@ -376,8 +374,18 @@ class FunctionContext
 
     void commit_block_out_state(std::size_t block, MayAnalysisState& may)
     {
-        std::swap(out_may_[block], may);
-        has_out_[block] = true;
+        // A successor keeps its snapshot even if the predecessor is solved again.
+        for (const auto pred : cfg_.predecessors(block))
+        {
+            const auto& snapshot = out_may_[pred];
+            if (snapshot && *snapshot == may)
+            {
+                out_may_[block] = snapshot;
+                return;
+            }
+        }
+
+        out_may_[block] = std::make_shared<const MayAnalysisState>(std::move(may));
     }
 
     void enqueue_successors(std::size_t block, std::queue<std::size_t>& worklist,
@@ -413,7 +421,7 @@ class FunctionContext
     MayAnalysisState export_exit_block_to_global_state(std::size_t exit_block) const
     {
         MayAnalysisState exported{};
-        const auto& out_may = out_may_[exit_block];
+        const auto& out_may = *out_may_[exit_block];
 
         if (out_may.poisoned)
         {
@@ -562,13 +570,12 @@ class FunctionContext
 
     utils::SparseSet<objectId> assumed_ptr_params_;
 
-    std::vector<MayAnalysisState>                    out_may_;
-    std::shared_ptr<utils::BasicBlockMayStateStore> metadata_states_;
+    // Null means the block has not yet been solved with the current global seed.
+    std::vector<std::shared_ptr<const MayAnalysisState>> out_may_;
+    std::shared_ptr<utils::BasicBlockMayStateStore>      metadata_states_;
 
     MayAnalysisState      in_may_scratch_;
     std::vector<objectId> operands_id_scratch_;
-
-    std::vector<bool> has_out_;
 };
 
 class Impl
