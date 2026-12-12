@@ -14,6 +14,9 @@ if(BUILD_TESTING)
         add_test(NAME salac-aligned-alloc
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/aligned_alloc.py"
                 "$<TARGET_FILE:llvm2sala>" "$<TARGET_FILE:sala2sala>")
+        add_test(NAME salac-entry-aware
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/entry_aware/entry_aware.py"
+                "$<TARGET_FILE:llvm2sala>")
     endif()
 endif()
 

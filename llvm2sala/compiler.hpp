@@ -126,7 +126,10 @@ private:
 };
 
 
-void compile_llvm_file(std::filesystem::path const& llvm_file_pathname, sala::Program& P);
+bool compile_llvm_file(
+    std::filesystem::path const& llvm_file_pathname,
+    sala::Program& P,
+    std::string const& entry_function_name);
 
 
 #endif

@@ -27,18 +27,9 @@ int run(int argc, char* argv[])
         return 3;
     }
 
-    sala::Program P;
-    compile_llvm_file(get_program_options()->value("input"), P);
-
     std::string const entry_function_name{ get_program_options()->has("entry") ? get_program_options()->value("entry") : "main" };
-    bool entry_was_set{ false };
-    for (sala::Function const& function : P.functions())
-        if (function.name() == entry_function_name)
-        {
-            P.set_entry_function(function.index());
-            entry_was_set = true;
-        }
-    if (!entry_was_set)
+    sala::Program P;
+    if (!compile_llvm_file(get_program_options()->value("input"), P, entry_function_name))
     {
         std::cout << "Could not find the entry function '" << entry_function_name << "'." << std::endl;
         return 4;

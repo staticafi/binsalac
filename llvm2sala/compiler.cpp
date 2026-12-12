@@ -30,6 +30,8 @@
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/raw_os_ostream.h>
+#include <llvm/Transforms/IPO/GlobalDCE.h>
+#include <llvm/Transforms/IPO/Internalize.h>
 #include <llvm/Transforms/Utils.h>
 #include <llvm/Transforms/Utils/BasicBlockUtils.h>
 #include <llvm/DebugInfo/DIContext.h>
@@ -196,7 +198,29 @@ static void remove_nops_from_basic_block(sala::BasicBlock& sala_block)
 }
 
 
-void compile_llvm_file(std::filesystem::path const& llvm_file_pathname, sala::Program& P)
+static void remove_unreachable_globals(llvm::Module& module, llvm::Function& entry)
+{
+    // Sala compilation treats the module as a complete program, not a library.
+    // An explicitly selected entry can itself have internal linkage.
+    entry.setLinkage(llvm::GlobalValue::ExternalLinkage);
+
+    llvm::ModuleAnalysisManager analyses;
+    llvm::PassBuilder builder;
+    builder.registerModuleAnalyses(analyses);
+
+    llvm::ModulePassManager passes;
+    passes.addPass(llvm::InternalizePass([&entry](llvm::GlobalValue const& value) { return &value == &entry; }));
+    // LLVM follows references through constants and global initializers as well
+    // as calls, and preserves its special roots (ctors/dtors, used lists, etc.).
+    passes.addPass(llvm::GlobalDCEPass{});
+    passes.run(module, analyses);
+}
+
+
+bool compile_llvm_file(
+    std::filesystem::path const& llvm_file_pathname,
+    sala::Program& P,
+    std::string const& entry_function_name)
 {
     TMPROF_BLOCK();
 
@@ -211,9 +235,15 @@ void compile_llvm_file(std::filesystem::path const& llvm_file_pathname, sala::Pr
             llvm::raw_os_ostream ros(std::cout);
             D.print(llvm_file_pathname.filename().string().c_str(), ros, false);
             ros.flush();
-            return;
+            return false;
         }
     }
+
+    auto* const entry = M->getFunction(entry_function_name);
+    if (entry == nullptr || entry->isDeclaration())
+        return false;
+
+    remove_unreachable_globals(*M, *entry);
 
 #if LLVM_VERSION_MAJOR <= 18
     P.set_system(M->getTargetTriple());
@@ -230,6 +260,8 @@ void compile_llvm_file(std::filesystem::path const& llvm_file_pathname, sala::Pr
 
     Compiler compiler{ P, *M };
     compiler.run();
+    P.set_entry_function(compiler.memory_object(entry).index);
+    return true;
 }
 
 
@@ -864,9 +896,6 @@ void Compiler::compile_function(llvm::Function& llvm_function, sala::Function& s
 {
     set_compiled_function(&sala_function);
     set_uses_stacksave(llvm_function_contains_intrinsic(&llvm_function, llvm::Intrinsic::stacksave));
-
-    if (sala_function.name() == "main")
-        program().set_entry_function(sala_function.index());
 
     std::unordered_map<llvm::BasicBlock*, std::uint32_t> mapping;
     for (auto it = llvm_function.begin(); it != llvm_function.end(); ++it)
